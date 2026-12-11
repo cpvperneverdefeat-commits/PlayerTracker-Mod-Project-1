@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mc: [ "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11" ]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Find project
+        run: |
+          if [ ! -f build.gradle ]; then
+            ZIP=$(ls *.zip | head -n 1)
+            unzip -q "$ZIP" -d project
+          fi
+          DIR=$(dirname "$(find . -name build.gradle | head -n 1)")
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.2.1"
+
+      - name: Find mappings and Fabric API
+        run: |
+          MC="${{ matrix.mc }}"
+          YARN=$(curl -fsSL "https://meta.fabricmc.net/v2/versions/yarn/$MC" | jq -r '.[0].version')
+          API=$(curl -fsSL -H "User-Agent: playertracker-ci" "https://api.modrinth.com/v2/project/fabric-api/version?game_versions=%5B%22$MC%22%5D&loaders=%5B%22fabric%22%5D" | jq -r --arg mc "$MC" '[.[] | select(.version_number | endswith("+" + $mc))][0].version_number')
+          echo "Minecraft $MC -> yarn $YARN, fabric api $API"
+          if [ -z "$YARN" ] || [ "$YARN" = "null" ] || [ -z "$API" ] || [ "$API" = "null" ]; then
+            echo "Could not find mappings or Fabric API for $MC"; exit 1
+          fi
+          echo "YARN=$YARN" >> "$GITHUB_ENV"
+          echo "API=$API" >> "$GITHUB_ENV"
+
+      - name: Build
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle build --no-daemon --stacktrace -Pminecraft_version=${{ matrix.mc }} -Pyarn_mappings=$YARN -Pfabric_version=$API
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playertracker-mc${{ matrix.mc }}
+          path: ${{ env.PROJECT_DIR }}/build/libs/*.jar
